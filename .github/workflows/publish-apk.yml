@@ -1,0 +1,65 @@
+name: Publish APK
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-apk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Stop until the Expo token is set
+        id: gate
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::notice::EXPO_TOKEN is not set, so nothing is published yet."
+            echo "on=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.on == 'true'
+        uses: actions/checkout@v5
+      - if: steps.gate.outputs.on == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Find the newest finished APK build
+        if: steps.gate.outputs.on == 'true'
+        id: build
+        working-directory: eas
+        run: |
+          npx --yes eas-cli@latest build:list --platform android --build-profile preview --status finished --limit 1 --json --non-interactive > build.json
+          version=$(node -p "require('./build.json')[0].appVersion")
+          number=$(node -p "require('./build.json')[0].appBuildVersion")
+          url=$(node -p "require('./build.json')[0].artifacts.applicationArchiveUrl")
+          tag="v${version}-b${number}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::notice::$tag is already published."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish it as the latest release
+        if: steps.gate.outputs.on == 'true' && steps.build.outputs.new == 'true'
+        run: |
+          curl -fsSL -o crishify.apk "${{ steps.build.outputs.url }}"
+          ls -l crishify.apk
+          gh release create "${{ steps.build.outputs.tag }}" crishify.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "CriShify ${{ steps.build.outputs.version }}" \
+            --notes "CriShify for Android, version ${{ steps.build.outputs.version }}. Install steps: https://www.crishify.com/download" \
+            --latest
